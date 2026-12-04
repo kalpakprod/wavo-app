@@ -16,15 +16,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use nimbo::a11y::Role;
 use nimbo::autostart::State as Autostart;
 use nimbo::permissions::{Access as Grant, Pane};
 use nimbo::system::Change;
-use nimbo::ui::Role;
-use nimbo::ui::widgets::icon;
 use nimbo::{
-  Align, Answer, App, Button, ButtonLook, ButtonRole, ButtonStyle, Config, ControlSize, Cx, Dialog,
-  Event, FileDialog, Font, FormRow, FormStyle, Frame, Hotkey, Icon, Id, Item, LinePattern, List,
-  ListStyle, Localized, Menu, Picker, Rect, Response, Section, Selection, Style, TabItem, Tag,
+  Align, Answer, App, BorderedProminentButtonStyle, Button, ButtonRole, Config, ControlSize, Cx,
+  Dialog, Event, FileDialog, FormRow, FormStyle, Frame, Hotkey, Icon, Id, InsetGroupedListStyle,
+  Item, LinePattern, List, Localized, Menu, Picker, Rect, Response, Section, Selection, Style, Tag,
   TextStyle, Tone, Ui, Weight, grow, open, paths, px, t, tn,
 };
 use tracing::{info, warn};
@@ -66,13 +65,13 @@ pub enum Page {
 }
 
 /// The tabs, in the language chosen now.
-fn pages() -> [TabItem<'static, Page>; 5] {
+fn pages() -> [Tag<'static, Page>; 5] {
   [
-    TabItem::new(Page::General, Icon::GEAR, t!("General").as_str()),
-    TabItem::new(Page::Models, Icon::DOWNLOAD, t!("Models").as_str()),
-    TabItem::new(Page::History, Icon::HISTORY, t!("History").as_str()),
-    TabItem::new(Page::Advanced, Icon::SLIDERS, t!("Advanced").as_str()),
-    TabItem::new(Page::About, Icon::INFO, t!("About").as_str()),
+    Tag::new(Page::General, t!("General").as_str()).icon(Icon::GEAR),
+    Tag::new(Page::Models, t!("Models").as_str()).icon(Icon::DOWNLOAD),
+    Tag::new(Page::History, t!("History").as_str()).icon(Icon::HISTORY),
+    Tag::new(Page::Advanced, t!("Advanced").as_str()).icon(Icon::SLIDERS),
+    Tag::new(Page::About, t!("About").as_str()).icon(Icon::INFO),
   ]
 }
 
@@ -85,7 +84,7 @@ impl Page {
 /// A macOS preferences window: the title over the tabs, under one background.
 pub fn config(page: Page) -> Config {
   let h = if page.scrolls() { SCROLLING } else { 500.0 };
-  crate::app_config(Config::new(crate::INFO.name, WIDTH, h).fixed().unified())
+  crate::app_config(Config::new(crate::INFO.name(), WIDTH, h).fixed().unified())
 }
 
 /// What the system allows the app.
@@ -285,7 +284,7 @@ impl Prefs {
   }
 
   pub fn models_changed(&mut self) {
-    self.found = ready(self.hub.downloaded(), |name| self.shell.download_state(name));
+    self.found = ready(engine::downloaded(&self.hub), |name| self.shell.download_state(name));
     self.repick();
   }
 
@@ -415,7 +414,7 @@ impl App for Prefs {
     }
 
     let fs = FormStyle::plates(&ui.theme());
-    ui.col(Style::new().grow().bg(fs.bg), |ui| {
+    ui.col(Style::new().grow().bg(fs.bg()), |ui| {
       ui.id(TABS).toolbar_tabs(&fs, &mut self.page, &pages());
       let head = Style::new().w(grow()).pads([12.0, 20.0, 2.0, 20.0]).gap(10.0);
       let head = head.align(Align::Start, Align::Center);
@@ -433,7 +432,7 @@ impl App for Prefs {
         }
         page => {
           let r = ui.id(("page", page as u8)).form_scroll(&fs, Style::new().grow(), |ui| {
-            ui.col(fs.page.pads(PAGE_PAD), |ui| match page {
+            ui.col(fs.page().pads(PAGE_PAD), |ui| match page {
               Page::General => self.general(ui, &fs),
               Page::Models => self.models(ui, &fs),
               Page::Advanced => self.advanced(ui, &fs),
@@ -484,10 +483,10 @@ impl App for Prefs {
         std::mem::replace(&mut self.layouts, layouts) != self.layouts
       }
       Event::FileDialog(answer) => {
-        match (self.panel.take(), answer) {
+        match (self.panel.take(), answer.as_slice()) {
           // GNOME's save panel adds no extension: Import's *.zip would not show it.
-          (Some(Panel::Export), Some(file)) => self.shell.export(with_zip(file)),
-          (Some(Panel::Import), Some(file)) => self.shell.import(file.clone()),
+          (Some(Panel::Export), [file]) => self.shell.export(with_zip(file)),
+          (Some(Panel::Import), [file]) => self.shell.import(file.clone()),
           _ => {}
         }
 
@@ -748,7 +747,7 @@ impl Prefs {
       let row = FormRow::new(t!("Paste the text into the app you dictate in"));
       ui.disabled(locked).form_row(fs, row, |ui| {
         let mut on = self.settings.auto_paste;
-        if ui.id("paste").toggle(&mut on, "").changed {
+        if ui.id("paste").toggle(&mut on, ()).changed {
           self.edit(move |s| s.auto_paste = on);
         }
       });
@@ -761,7 +760,7 @@ impl Prefs {
       let row = FormRow::new(marked(t!("Keep the text on the clipboard"), Mark::Info(&help), None));
       ui.form_row(fs, row, |ui| {
         let mut on = self.settings.keep_in_clipboard;
-        if ui.id("keep").toggle(&mut on, "").changed {
+        if ui.id("keep").toggle(&mut on, ()).changed {
           self.edit(move |s| s.keep_in_clipboard = on);
         }
       });
@@ -770,7 +769,7 @@ impl Prefs {
         FormRow::new(marked(t!("Clean up the text"), Mark::Info(CLEAN_HELP.as_str()), None));
       ui.form_row(fs, row, |ui| {
         let mut on = self.settings.clean_text;
-        if ui.id("clean").toggle(&mut on, "").changed {
+        if ui.id("clean").toggle(&mut on, ()).changed {
           self.edit(move |s| s.clean_text = on);
         }
       });
@@ -782,8 +781,8 @@ impl Prefs {
   /// While the system does not allow them, a row for the microphone and one for Accessibility, or
   /// in its place a warning with no button where only an administrator can allow it.
   fn permissions(&mut self, ui: &mut Ui, fs: &FormStyle) {
-    let warning = ui.theme().warning;
-    let size = fs.tile_icon;
+    let warning = ui.theme().warning();
+    let size = fs.tile_icon();
     let tile = move |ui: &mut Ui, _: TextStyle| _ = ui.icon(WARNING.stroke(1.6), size, warning);
     if self.access.needs_admin {
       let row = FormRow::new(NO_ADMIN).tile(tile);
@@ -808,12 +807,9 @@ impl Prefs {
       for (_, name, why, id, pane, ask) in rows.into_iter().filter(|r| r.0) {
         let row = FormRow::new(marked(name, Mark::Info(why.as_str()), None)).tile(tile);
         ui.form_row(fs, row, |ui| {
-          let button = if ask {
-            Button::new(t!("Allow").as_str()).style(ButtonStyle::BorderedProminent)
-          } else {
-            Button::new(t!("Open Settings").as_str())
-          };
-          if button.show(ui.id(id)).clicked {
+          let ui = if ask { ui.button_style(&BorderedProminentButtonStyle) } else { ui };
+          let label = if ask { t!("Allow") } else { t!("Open Settings") };
+          if ui.id(id).button(label).clicked {
             self.shell.allow(pane);
           }
         });
@@ -826,7 +822,7 @@ impl Prefs {
     let mut hotkey = Hotkey::parse(&self.settings.hotkey).ok();
     // Where hotkeys are chords only (Linux), a modifier key alone would leave no hotkey at all.
     let alone = |h: &Hotkey| !nimbo::hotkey::modifier_alone() && matches!(h, Hotkey::Modifier(_));
-    if ui.id("hotkey").shortcut(&mut hotkey).changed
+    if ui.id("hotkey").hotkey_recorder(&mut hotkey).changed
       && let Some(hotkey) = hotkey.filter(|h| !alone(h))
     {
       let hotkey = hotkey.to_string();
@@ -904,9 +900,10 @@ impl Prefs {
     ui.form_row(fs, row, |ui| {
       if !none {
         picked = pick(ui, "model", &labels, at, &[labels.len() - 2]);
-      } else if Button::new(t!("Download a Model…").as_str())
-        .style(ButtonStyle::BorderedProminent)
-        .show(ui.id("download-model"))
+      } else if ui
+        .button_style(&BorderedProminentButtonStyle)
+        .id("download-model")
+        .button(t!("Download a Model…"))
         .clicked
       {
         self.page = Page::Models;
@@ -939,7 +936,7 @@ impl Prefs {
     let mut row = FormRow::new(label);
     let mut chosen = None;
     if !rows.is_empty() {
-      let (label_style, chosen, rows, choices) = (fs.label, &mut chosen, &rows, &choices);
+      let (label_style, chosen, rows, choices) = (fs.label(), &mut chosen, &rows, &choices);
       row = row.footer(move |ui: &mut Ui, s: TextStyle| {
         let list = Style::new().w(grow()).gap(4.0).pads([2.0, 0.0, 0.0, KEYBOARD_INDENT]);
         ui.col(list, |ui| {
@@ -948,7 +945,7 @@ impl Prefs {
             ui.row(line, |ui| {
               ui.text(language_name(lang), label_style.line_limit(1));
               // The label's size, dimmed: one baseline with the name.
-              ui.text(layouts.as_str(), label_style.color(s.color).line_limit(1));
+              ui.text(layouts.as_str(), label_style.color(s.get_color()).line_limit(1));
               ui.el(Style::new().w(grow()));
               let id = format!("keyboard-{lang}");
               if let Some(p) = pick(ui, &id, labels, *at, &[0, labels.len() - 2]) {
@@ -1183,7 +1180,7 @@ impl Prefs {
           FormRow::new(marked(t!("Use the Neural Engine"), Mark::Info(ANE_HELP.as_str()), None));
         ui.form_row(fs, row, |ui| {
           let mut on = self.settings.neural_engine;
-          if ui.id("ane").toggle(&mut on, "").changed {
+          if ui.id("ane").toggle(&mut on, ()).changed {
             self.edit(move |s| s.neural_engine = on);
           }
         });
@@ -1196,7 +1193,7 @@ impl Prefs {
       let row = FormRow::new(marked(t!("Check for updates"), Mark::Info(help.as_str()), mark));
       ui.disabled(!updates).id("auto-update-row").form_row(fs, row, |ui| {
         let mut on = updates && self.settings.auto_update;
-        if ui.id("auto-update").toggle(&mut on, "").changed {
+        if ui.id("auto-update").toggle(&mut on, ()).changed {
           self.edit(move |s| s.auto_update = on);
         }
       });
@@ -1224,7 +1221,7 @@ impl Prefs {
       ));
       ui.form_row(fs, row, |ui| {
         let mut on = self.settings.live_preview;
-        if ui.id("live").toggle(&mut on, "").changed {
+        if ui.id("live").toggle(&mut on, ()).changed {
           self.edit(move |s| s.live_preview = on);
         }
       });
@@ -1236,7 +1233,7 @@ impl Prefs {
       ));
       ui.form_row(fs, row, |ui| {
         let mut on = self.settings.show_transcription_time;
-        if ui.id("took").toggle(&mut on, "").changed {
+        if ui.id("took").toggle(&mut on, ()).changed {
           self.edit(move |s| s.show_transcription_time = on);
         }
       });
@@ -1313,22 +1310,22 @@ impl Prefs {
         self.shell.reveal(file);
       }
 
-      if ui.disabled(exporting || off).id("export").button(&export_all).clicked {
+      if ui.disabled(exporting || off).id("export").button(export_all).clicked {
         let name = export_name(now_ms());
         // Translators: the title of the save panel of Export….
         let panel = FileDialog::save(t!("Export").as_str()).name(&name).types(&["zip"]);
-        ui.file_dialog(FileDialog { dir: nimbo::paths::downloads(), ..panel });
+        ui.file_dialog(panel.dir(nimbo::paths::downloads()));
         self.panel = Some(Panel::Export);
       }
 
-      if ui.disabled(importing || off).id("import").button(&import_all).clicked {
+      if ui.disabled(importing || off).id("import").button(import_all).clicked {
         // Translators: the title of the open panel of Import….
         let panel = FileDialog::open(t!("Import").as_str()).types(&["zip"]);
-        ui.file_dialog(FileDialog { dir: nimbo::paths::downloads(), ..panel });
+        ui.file_dialog(panel.dir(nimbo::paths::downloads()));
         self.panel = Some(Panel::Import);
       }
 
-      let button = Button::new(&delete_all).role(ButtonRole::Destructive);
+      let button = Button::new(delete_all).role(ButtonRole::Destructive);
       if button.show(ui.disabled(n == 0).id("delete-all")).clicked {
         let title = match n {
           1 => t!("Delete 1 dictation and its recording?").to_string(),
@@ -1363,7 +1360,7 @@ impl Prefs {
         [("Models", t!("Models"), &models), ("Recordings", t!("Recordings"), &recordings)];
       for (id, name, dir) in folders {
         let ui = ui.help(&paths::display(dir)).disabled(!dir.is_dir());
-        if ui.id(("reveal", id)).button(&name).clicked {
+        if ui.id(("reveal", id)).button(name).clicked {
           self.shell.reveal(dir);
         }
       }
@@ -1397,7 +1394,7 @@ impl Prefs {
     let off = login.state.is_err() || login.busy.is_some();
     let mark = note.as_deref().map_or(Mark::None, Mark::Info);
     ui.disabled(off).form_row(fs, FormRow::new(marked(t!("Launch at login"), mark, None)), |ui| {
-      if ui.id("login").toggle(&mut on, "").changed {
+      if ui.id("login").toggle(&mut on, ()).changed {
         self.login.busy = Some(on);
         self.login.error = None;
         self.shell.set_autostart(on);
@@ -1555,10 +1552,10 @@ fn share(done: u64, total: u64) -> (f32, String) {
 /// A progress bar, moving without a share, and its text, as high as a caption's line: the text
 /// ends in "…" where the row is short, never pushing the row's buttons out.
 fn progress_line(ui: &mut Ui, fs: &FormStyle, k: Option<f32>, text: &str) {
-  let line = Style::new().w(grow()).h(px(ui.line_height(fs.caption))).gap(8.0).clip();
+  let line = Style::new().w(grow()).h(px(ui.line_height(fs.caption()))).gap(8.0).clip();
   ui.row(line.align(Align::Start, Align::Center), |ui| {
     ui.col(Style::new().w(px(120.0)), |ui| ui.progress(k));
-    ui.text(text, fs.caption.line_limit(1));
+    ui.text(text, fs.caption().line_limit(1));
   });
 }
 
@@ -1706,7 +1703,8 @@ fn none_usable(lang: &str) -> bool {
 }
 
 /// The model to recommend for `lang` by wavo's measures: the fast one with the fewest errors, or
-/// the fastest within 10% of it; a slow one only with 1.5 times fewer errors. `None` when none
+/// the fastest within 10% of it, or one within 20% that runs 1.5 times as fast, as GigaAM v4 in
+/// Russian; a slow one only with 1.5 times fewer errors. `None` when none
 /// was measured on it, or none of those is usable in it ([USABLE]).
 fn recommended(lang: &str) -> Option<&'static ModelInfo> {
   let measured: Vec<(&'static ModelInfo, f32, f32)> = (hub::MODELS.iter())
@@ -1725,8 +1723,12 @@ fn recommended(lang: &str) -> Option<&'static ModelInfo> {
     return Some(slow.0);
   }
 
-  let near = measured.iter().filter(|x| x.2 >= FAST && x.1 <= wer * 1.1);
-  near.max_by(|a, b| a.2.total_cmp(&b.2)).map(|x| x.0)
+  let fastest = |near: f32, speed: f32| {
+    let them = measured.iter().filter(move |x| x.2 >= FAST.max(speed) && x.1 <= wer * near);
+    them.max_by(|a, b| a.2.total_cmp(&b.2))
+  };
+  let pick = fastest(1.1, 0.0)?;
+  Some(fastest(1.2, pick.2 * 1.5).unwrap_or(pick).0)
 }
 
 /// `WER 4.5%` of `m` in `lang`, a decimal under 10 (`WER 32%`); `None` when not measured.
@@ -1801,7 +1803,7 @@ impl Prefs {
     let languages = languages();
     let items: Vec<Tag<&str>> = languages.iter().map(|l| Tag::new(l.1, l.0.as_str())).collect();
     ui.id(PAGE_HEAD).row(s, |ui| {
-      ui.id("model-search").search(&mut self.model_search, t!("Search models").as_str());
+      ui.id("model-search").search_field(&mut self.model_search, t!("Search models").as_str());
       ui.id("model-lang").picker(&mut self.model_lang, &items);
     })
   }
@@ -1813,15 +1815,15 @@ impl Prefs {
   fn models(&mut self, ui: &mut Ui, fs: &FormStyle) {
     let lang = self.model_lang;
     if let Some(note) = self.model_note() {
-      ui.text(note, fs.caption.color(ui.theme().warning));
+      ui.text(note, fs.caption().color(ui.theme().warning()));
     }
 
     if none_usable(lang) {
       let note = t!("No model recognizes {lang} well yet.", lang = language_name(lang));
-      ui.id("no-usable-model").text(note, fs.caption);
+      ui.id("no-usable-model").text(note, fs.caption());
     }
 
-    let fs = &FormStyle { caption: fs.caption.line_limit(1), ..*fs };
+    let fs = &fs.with_caption(fs.caption().line_limit(1));
     let (active, chosen) = (self.active().map(|f| f.0.name), self.chosen());
     let shown = |m: &ModelInfo| {
       let lang = lang.is_empty() || m.langs.contains(&lang);
@@ -1832,7 +1834,7 @@ impl Prefs {
     let best = pick.as_ref().map(|p| p.0);
     let why = |m: &ModelInfo| pick.as_ref().filter(|p| p.0 == m.name).map(|p| p.1.as_str());
     let mut downloaded: Vec<&'static ModelInfo> =
-      hub::MODELS.iter().filter(|m| on_disk(m) && shown(m)).collect();
+      engine::models().filter(|m| on_disk(m) && shown(m)).collect();
     // The ones dictations go to first, then as the rest.
     downloaded.sort_by_key(|m| (!self.dictates(m), rank(lang, best, m)));
     // Lowercase without punctuation only to delete, but the one chosen, to download it again,
@@ -1843,7 +1845,7 @@ impl Prefs {
     };
     let offered = |m: &ModelInfo| m.punctuated || chosen == Some(m.name) || plain(m);
     let mut remote: Vec<&'static ModelInfo> =
-      hub::MODELS.iter().filter(|m| !on_disk(m) && offered(m) && shown(m)).collect();
+      engine::models().filter(|m| !on_disk(m) && offered(m) && shown(m)).collect();
     remote.sort_by_key(|m| rank(lang, best, m));
     // Folded under rows of their own, in rank: those with too many errors, and the ones not
     // measured unless none is; but one downloading and the one chosen, and none while searching.
@@ -1875,7 +1877,7 @@ impl Prefs {
       let head = |ui: &mut Ui, s: TextStyle| {
         ui.text(t!("Available"), s);
         ui.spacer();
-        ui.text(&note, fs.note);
+        ui.text(&note, fs.note());
       };
       ui.form_section(fs, Section::new(head), |ui| {
         for &m in &remote {
@@ -1914,7 +1916,7 @@ impl Prefs {
     }
 
     if downloaded.is_empty() && available == 0 {
-      ui.text(t!("No model matches."), fs.caption);
+      ui.text(t!("No model matches."), fs.caption());
     }
 
     self.ask_delete_models(acts);
@@ -1933,25 +1935,25 @@ impl Prefs {
     let (active, mut act) = (self.active().map(|f| f.0.name), None);
     let size: u64 = downloaded.iter().map(|m| m.size).sum();
     let note = format!("{} · {}", model_count(downloaded.len()), size_text(size));
-    let line = ui.line_height(fs.head);
+    let line = ui.line_height(fs.head());
     let mut sel = std::mem::take(&mut self.model_sel);
     // As a form section's title: the note centred on the title's line.
     let head = |ui: &mut Ui, _| {
       ui.row(Style::new().w(grow()).h(px(line)).align(Align::Start, Align::Center), |ui| {
-        ui.text(t!("Downloaded"), fs.head);
+        ui.text(t!("Downloaded"), fs.head());
         ui.spacer();
-        ui.text(&note, fs.note);
+        ui.text(&note, fs.note());
       });
     };
     // Its rows the form's, padded by the list.
     let keys: Vec<u64> = downloaded.iter().map(|m| model_key(m)).collect();
     let key = |i: usize| keys[i];
-    let (row_h, head_h) = (two_line_h(ui, fs), line + fs.head_pad[2]);
-    let rfs = &FormStyle { row: fs.row.pad(0.0), tile_x: fs.tile_x - fs.row.pad[3], ..*fs };
+    let (row_h, head_h) = (two_line_h(ui, fs), line + fs.head_pad()[2]);
+    let rfs = &fs.with_row(fs.row().pad(0.0)).with_tile_x(fs.tile_x() - fs.row().get_pad()[3]);
     let list = List::new(downloaded.len(), row_h).key(&key).multi().selection(&mut sel);
-    let list = list.sections(&[0], head_h, &head).list_style(ListStyle::Grouped);
+    let list = list.sections(&[0], head_h, &head);
     let list = list.style(Style::new().w(grow()).h(px(head_h + row_h * keys.len() as f32)));
-    let r = list.show(ui.id("downloaded"), |ui, row| {
+    let r = list.show(ui.list_style(&InsetGroupedListStyle).id("downloaded"), |ui, row| {
       let m = downloaded[row.index];
       act = self.downloaded_row(ui, rfs, m, fit(m), active == Some(m.name)).or(act);
     });
@@ -2032,19 +2034,22 @@ impl Prefs {
     let caption = |ui: &mut Ui, s: TextStyle| model_caption(ui, s, id, m, fit, ane);
     ui.with_id(id).form_row(fs, model_row(m, fit).caption(caption), |ui| {
       fit.show(ui, m);
-      let slot = actions(ui, fs.gap);
+      let slot = actions(ui, fs.gap());
       // Use and In use as wide, both centred in one column: the rows line up.
       let w = use_w(ui).ceil();
       let column = Style::new().w(px(w)).align(Align::Center, Align::Center);
       ui.row(slot, |ui| {
         ui.row(column, |ui| {
           if in_use {
-            let s = t.label().color(t.accent).font(t.font.weight(Weight::Medium)).nowrap();
+            let s = t.label().color(t.accent()).font(t.font().weight(Weight::Medium)).nowrap();
             ui.text(t!("In use"), s);
           } else {
-            let b = t.button(ButtonStyle::Bordered);
-            let look = ButtonLook { frame: b.frame.w(px(w)), ..b };
-            used = Button::new(t!("Use").as_str()).look(look).show(ui.id(("use", m.name))).clicked;
+            // The label's frame as wide as the column, the button's padding around it.
+            let pad = 2.0 * t.button_padding(ControlSize::Regular);
+            let label = |ui: &mut Ui, s: TextStyle| {
+              ui.row(Style::new().w(px(w - pad)).center(), |ui| ui.text(t!("Use"), s));
+            };
+            used = ui.id(("use", m.name)).button(label).clicked;
           }
         });
 
@@ -2094,16 +2099,15 @@ impl Prefs {
     let shown = Shown { caption, progress, failed };
     let controls = |ui: &mut Ui| {
       fit.show(ui, m);
-      let slot = actions(ui, fs.gap);
+      let slot = actions(ui, fs.gap());
       ui.row(slot, |ui| {
         if shown.progress.is_none() {
           let label = if failed { t!("Retry") } else { t!("Download") };
-          let mut button = Button::new(&label);
-          if fit.best.is_some() {
-            button = button.style(ButtonStyle::BorderedProminent);
-          }
-
-          if button.show(ui.id(("download", m.name))).clicked {
+          let ui = match fit.best {
+            Some(_) => ui.button_style(&BorderedProminentButtonStyle),
+            None => ui,
+          };
+          if ui.id(("download", m.name)).button(label).clicked {
             self.shell.download(m);
           }
         } else {
@@ -2141,10 +2145,10 @@ impl Prefs {
 /// on every row.
 fn actions(ui: &mut Ui, gap: f32) -> Style {
   let t = ui.theme();
-  let b = t.button(ButtonStyle::Bordered);
-  let (h, pad) = (b.frame.min[0], b.frame.pad[1] + b.frame.pad[3]);
+  let (h, pad) = (t.sizes().control_h(), 2.0 * t.button_padding(ControlSize::Regular));
+  let text = TextStyle::new(t.font(), t.text()).line_limit(1);
   let column = use_w(ui).ceil();
-  let mut button = |s: &str| (ui.measure(s, b.text) + pad).max(h);
+  let mut button = |s: &str| (ui.measure(s, text) + pad).max(h);
   let wide = [button(t!("Download").as_str()), button(t!("Retry").as_str())];
   let w = wide.into_iter().fold(column + gap + h, f32::max);
   Style::new().w(px(w.ceil())).gap(gap).align(Align::End, Align::Center)
@@ -2153,10 +2157,10 @@ fn actions(ui: &mut Ui, gap: f32) -> Style {
 /// The column of Use and In use: as wide as the wider.
 fn use_w(ui: &mut Ui) -> f32 {
   let t = ui.theme();
-  let b = t.button(ButtonStyle::Bordered);
-  let pad = b.frame.pad[1] + b.frame.pad[3];
-  let button = (ui.measure(t!("Use").as_str(), b.text) + pad).max(b.frame.min[0]);
-  let in_use = ui.measure(t!("In use").as_str(), t.label().font(t.font.weight(Weight::Medium)));
+  let (h, pad) = (t.sizes().control_h(), 2.0 * t.button_padding(ControlSize::Regular));
+  let text = TextStyle::new(t.font(), t.text()).line_limit(1);
+  let button = (ui.measure(t!("Use").as_str(), text) + pad).max(h);
+  let in_use = ui.measure(t!("In use").as_str(), t.label().font(t.font().weight(Weight::Medium)));
   in_use.max(button)
 }
 
@@ -2183,7 +2187,7 @@ impl Fit<'_> {
   /// for a model not measured; what it means on hover and for assistive technology.
   fn show(self, ui: &mut Ui, m: &ModelInfo) {
     let t = ui.theme();
-    let s = TextStyle::new(t.small, t.muted).nowrap();
+    let s = TextStyle::new(t.small(), t.secondary()).nowrap();
     let w = ["8.8×", "88×"].map(|x| ui.measure(x, s)).into_iter().fold(0.0, f32::max);
     let slot = Style::new().w(px((w + 11.0).ceil())).h(px(16.0)).gap(4.0);
     let slot = slot.align(Align::End, Align::Center);
@@ -2197,7 +2201,7 @@ impl Fit<'_> {
       ui.text(&times, s);
       // Its view box 13 square, the bolt 3.6 in from the left.
       let draw = move |f: &mut Frame, r: Rect| {
-        icon::draw(f, BOLT, Rect::new(r.x - 3.6, r.y, 13.0, 13.0), t.muted)
+        BOLT.draw(f, Rect::new(r.x - 3.6, r.y, 13.0, 13.0), t.secondary())
       };
       ui.with_id(id.key("bolt")).canvas(Style::new().w(px(7.0)).h(px(13.0)), draw);
     });
@@ -2253,14 +2257,16 @@ fn model_caption(ui: &mut Ui, s: TextStyle, row: Id, m: &ModelInfo, fit: Fit, an
 }
 
 /// What wavo says of the languages of its models, to translate: [model_languages].
-const MODEL_LANGUAGES: [Localized; 9] = [
+const MODEL_LANGUAGES: [Localized; 11] = [
   // Translators: the languages a speech model knows.
   t!("100 languages"),
+  t!("21 languages"),
   t!("25 European languages"),
   t!("99 languages"),
   t!("English"),
   t!("Hebrew"),
   t!("Russian"),
+  t!("Russian and English"),
   t!("Russian, English, Kazakh, Kyrgyz and Uzbek"),
   t!("Taiwanese Mandarin and English"),
   t!("Ukrainian and English"),
@@ -2459,7 +2465,7 @@ fn data_row<'a>(
   shown: &'a Shown,
   controls: impl FnOnce(&mut Ui),
 ) {
-  let danger = ui.theme().danger;
+  let danger = ui.theme().danger();
   let caption = move |ui: &mut Ui, s: TextStyle| {
     if let Some(caption) = &shown.caption {
       // A failure in red; cut short, it shows whole in its tooltip.
@@ -2632,7 +2638,7 @@ fn days(entries: &[Entry]) -> Vec<(Day, Range<usize>, i64)> {
 
 /// A row of a name and a line under it: the padding, the two lines and nimbo's 2 points between.
 fn two_line_h(ui: &mut Ui, fs: &FormStyle) -> f32 {
-  2.0 * fs.pad_y + ui.line_height(fs.label) + 2.0 + ui.line_height(fs.caption)
+  2.0 * fs.pad_y() + ui.line_height(fs.label()) + 2.0 + ui.line_height(fs.caption())
 }
 
 fn date_of(ms: i64) -> Day {
@@ -2731,7 +2737,11 @@ impl Prefs {
   fn history_head(&mut self, ui: &mut Ui, s: Style) -> Response {
     let h = &mut self.history;
     ui.id(PAGE_HEAD).row(s, |ui| {
-      if ui.id("history-search").search(&mut h.search, t!("Search dictations").as_str()).changed {
+      if ui
+        .id("history-search")
+        .search_field(&mut h.search, t!("Search dictations").as_str())
+        .changed
+      {
         h.typed(ui.now());
       }
     })
@@ -2756,34 +2766,34 @@ impl Prefs {
         (true, true) => t!("No dictations since Wavo started: they’re kept only until it quits."),
         (false, _) => t!("Nothing found"),
       };
-      ui.col(fs.page.pads(PAGE_PAD).h(grow()), |ui| {
+      ui.col(fs.page().pads(PAGE_PAD).h(grow()), |ui| {
         ui.form_section(fs, "", |ui| ui.form_row(fs, FormRow::new(empty), |_| {}));
       });
       return;
     }
 
     let (now, mut act) = (now_ms(), None);
-    let fs = &FormStyle { caption: fs.caption.line_limit(1), ..*fs };
+    let fs = &fs.with_caption(fs.caption().line_limit(1));
     let HistoryPage { entries, days, selected, playing, .. } = &mut self.history;
     let status = &self.status;
     let starts: Vec<usize> = days.iter().map(|(_, r, _)| r.start).collect();
-    let line = ui.line_height(fs.head);
+    let line = ui.line_height(fs.head());
     let row_h = two_line_h(ui, fs);
     let head = |ui: &mut Ui, g: usize| {
       let (day, r, ms) = &days[g];
-      ui.text(day_title(*day, now), fs.head);
+      ui.text(day_title(*day, now), fs.head());
       ui.spacer();
-      ui.text(day_note((r.len(), *ms)), fs.note);
+      ui.text(day_note((r.len(), *ms)), fs.note());
     };
     let key = |i: usize| entries[i].id as u64;
     let list = List::new(entries.len(), row_h).key(&key).multi().selection(selected);
-    let list = list.sections(&starts, line + fs.head_pad[2], &head).list_style(ListStyle::Grouped);
-    if fs.fade > 0.0 {
-      ui.fade_edges(fs.bg, fs.fade);
+    let list = list.sections(&starts, line + fs.head_pad()[2], &head);
+    if fs.fade() > 0.0 {
+      ui.fade_edges(fs.bg(), fs.fade());
     }
 
     let list = list.style(Style::new().grow().pads(PAGE_PAD));
-    let r = list.show(ui.id("history-list"), |ui, row| {
+    let r = list.show(ui.list_style(&InsetGroupedListStyle).id("history-list"), |ui, row| {
       let e = &entries[row.index];
       let playing = playing.as_ref().is_some_and(|(id, _)| *id == e.id);
       let working = status.retranscribing.contains(&e.id) || status.current == Some(e.id);
@@ -2817,12 +2827,12 @@ impl Prefs {
     let t = ui.theme();
     let chosen = self.history.chosen();
     let mut act = None;
-    ui.el(Style::new().w(grow()).h(px(fs.hairline)).bg(fs.divider));
+    ui.el(Style::new().w(grow()).h(px(fs.hairline())).bg(fs.divider()));
     let s = Style::new().w(grow()).h(px(FOOT_H)).pads([12.0, 20.0, 16.0, 20.0]).gap(10.0);
     ui.col(s, |ui| {
       let e = match chosen[..] {
         [] => {
-          let muted = t.label().color(t.muted);
+          let muted = t.label().color(t.secondary());
           ui.text(t!("Select a dictation to see all of its text."), muted);
           return;
         }
@@ -2898,9 +2908,9 @@ impl Prefs {
       },
     };
 
-    ui.el(Style::new().w(grow()).h(px(fs.hairline)).bg(fs.divider));
+    ui.el(Style::new().w(grow()).h(px(fs.hairline())).bg(fs.divider()));
     ui.row(Style::new().w(grow()).h(px(TOTAL_H)).align(Align::Center, Align::Center), |ui| {
-      ui.id("history-total").text(&text, fs.note.nowrap());
+      ui.id("history-total").text(&text, fs.note().nowrap());
     });
   }
 
@@ -2931,7 +2941,7 @@ impl Prefs {
     let h = &mut self.history;
     match act {
       Some(Act::Copy(text)) => {
-        ui.clipboard().write(&text);
+        ui.clipboard().write(text.as_str().into());
         h.note = Some((t!("Copied to the clipboard").to_string(), ui.now()));
       }
       Some(act @ (Act::Play(id) | Act::CopyPath(id) | Act::Reveal(id))) => {
@@ -2944,7 +2954,7 @@ impl Prefs {
         match act {
           Act::CopyPath(_) => {
             let path = std::path::absolute(&path).unwrap_or(path);
-            ui.clipboard().write(&path.to_string_lossy());
+            ui.clipboard().write(path.to_string_lossy().as_ref().into());
             h.note = Some((t!("Copied to the clipboard").to_string(), ui.now()));
           }
           Act::Reveal(_) => self.shell.reveal(&path),
@@ -3069,8 +3079,8 @@ impl RowState {
 /// Copy at its right; the list selects it and draws the selection.
 fn entry_row(ui: &mut Ui, fs: &FormStyle, e: &Entry, playing: bool, working: bool) -> Option<Act> {
   ui.col(Style::new().w(grow()).gap(2.0), |ui| {
-    ui.text(row_line(e, working), fs.label.line_limit(1));
-    ui.text(details(e), fs.caption);
+    ui.text(row_line(e, working), fs.label().line_limit(1));
+    ui.text(details(e), fs.caption());
   });
 
   let mut act = None;
@@ -3208,10 +3218,10 @@ impl Prefs {
       let icon = nimbo::Png::new(crate::ICON).side(128);
       ui.image(icon, Style::new().w(px(64.0)).h(px(64.0)));
       ui.el(Style::new().h(px(10.0)));
-      let title = TextStyle::new(Font { size: 20.0, ..t.bold }, t.text).line_limit(1);
-      ui.text(crate::INFO.name, title);
+      let title = TextStyle::new(t.bold().size(20.0), t.text()).line_limit(1);
+      ui.text(crate::INFO.name(), title);
       ui.el(Style::new().h(px(2.0)));
-      ui.text(crate::VERSION, fs.note);
+      ui.text(crate::VERSION, fs.note());
       ui.el(Style::new().h(px(8.0)));
       // It wraps in a longer language.
       let tagline = t!("Local dictation: hold a key, speak, and the text lands where you type.");
@@ -3236,7 +3246,7 @@ impl Prefs {
     });
 
     // Denser than a setting's rows: six of them.
-    let fs = &FormStyle { caption: fs.caption.line_limit(1), pad_y: 5.0, ..*fs };
+    let fs = &fs.with_caption(fs.caption().line_limit(1)).with_pad_y(5.0);
     // A row's controls go on its name's line: the ↗ is centred in the whole row instead.
     let row_h = two_line_h(ui, fs);
     ui.form_section(fs, t!("Acknowledgements"), |ui| {
@@ -3461,10 +3471,10 @@ mod tests {
       let history = History::open_as(self.dir.path(), in_memory).ok().map(Rc::new);
       let prefs = Prefs::new(shell, settings, self.hub.clone(), self.dir.path(), history);
       let cfg = config(Page::General);
-      let mut h = Harness::new(prefs, cfg.size, 2.0);
+      let mut h = Harness::new(prefs, cfg.size(), 2.0);
       crate::testing::shots_locale(&mut h);
       // macOS 26's, as nimbo's own shots draw it.
-      h.set_titlebar(Some(mac_titlebar(cfg.title, false)));
+      h.set_titlebar(Some(mac_titlebar(cfg.title(), false)));
       h.event(Event::Appearance(Appearance::LIGHT));
       h.frame();
       h.frame();
@@ -3521,7 +3531,7 @@ mod tests {
   }
 
   fn tab(h: &mut Harness<Prefs>, page: Page) {
-    let i = pages().iter().position(|p| p.value == page).unwrap();
+    let i = pages().iter().position(|p| p.value() == page).unwrap();
     click(h, Id::of(TABS).key(i));
     h.frame();
     assert_eq!(h.app().page, page);
@@ -3742,7 +3752,7 @@ mod tests {
       fake.log().updates = true;
       let mut h = home.harness(&fake, Settings::default());
       h.event(Event::Appearance(appearance));
-      for TabItem { value: page, label: name, .. } in pages() {
+      for (page, name) in pages().map(|p| (p.value(), p.label())) {
         tab(&mut h, page);
         shot(&mut h, &format!("{}-{look}", page_name(page)));
         let size = h.size();
@@ -4171,15 +4181,15 @@ mod tests {
     tab(&mut h, Page::Advanced);
     click(&mut h, Id::of("export"));
     let file = home.dir.path().join("wavo-export.zip");
-    let asked = h.file_dialog(Some(&file)).unwrap();
-    let save = asked.kind == nimbo::FileDialogKind::Save;
-    assert!(save && asked.name.unwrap().starts_with("wavo-export-"));
+    let asked = h.file_dialog(std::slice::from_ref(&file)).unwrap();
+    let save = asked.kind() == nimbo::FileDialogKind::Save;
+    assert!(save && asked.get_name().unwrap().starts_with("wavo-export-"));
     h.frame();
     assert_eq!(fake.log().exports, std::slice::from_ref(&file));
     assert!(fake.log().imports.is_empty(), "the answer goes to the panel that asked");
 
     click(&mut h, Id::of("export"));
-    assert!(h.file_dialog(None).is_none(), "disabled while it runs");
+    assert!(h.file_dialog(&[]).is_none(), "disabled while it runs");
     assert!(h.rect(Id::of("export-show")).is_none());
 
     std::fs::write(&file, "").unwrap();
@@ -4265,7 +4275,7 @@ mod tests {
     assert_eq!(h.text(Id::of("saved-row").key("caption")), Some(NOT_SAVED.as_str()));
 
     click(&mut h, Id::of("export"));
-    assert!(h.file_dialog(None).is_none(), "export is off");
+    assert!(h.file_dialog(&[]).is_none(), "export is off");
     click(&mut h, Id::of("delete-all"));
     let title = h.app().ask.as_ref().map(|a| a.title.clone());
     assert_eq!(title.as_deref(), Some("Delete all 2 dictations and their recordings?"));
@@ -4314,13 +4324,13 @@ mod tests {
     tab(&mut h, Page::Advanced);
     click(&mut h, Id::of("import"));
     let file = home.dir.path().join("wavo-export.zip");
-    assert_eq!(h.file_dialog(Some(&file)).unwrap().types, ["zip"]);
+    assert_eq!(h.file_dialog(std::slice::from_ref(&file)).unwrap().get_types(), ["zip"]);
     h.frame();
     assert_eq!(fake.log().imports, [file]);
     assert!(fake.log().exports.is_empty());
 
     click(&mut h, Id::of("import"));
-    assert!(h.file_dialog(None).is_none(), "disabled while it runs");
+    assert!(h.file_dialog(&[]).is_none(), "disabled while it runs");
   }
 
   #[test]
@@ -4371,7 +4381,7 @@ mod tests {
   /// Clicks the downloaded model `name`'s row by its name, with `mods`.
   fn click_model(h: &mut Harness<Prefs>, name: &str, mods: Modifiers) {
     let r = h.rect(row_of(name)).unwrap_or_else(|| panic!("no row for {name}"));
-    h.press_with(r.x + 60.0, r.y + r.h / 2.0, 1, mods);
+    h.modifiers(mods).press(r.x + 60.0, r.y + r.h / 2.0);
     h.release(r.x + 60.0, r.y + r.h / 2.0);
     h.frame();
     h.frame();
@@ -4434,9 +4444,9 @@ mod tests {
     h.frame();
   }
 
-  /// As in Finder, a click on the page's ground clears the selection: beside the Downloaded
-  /// header's title, in the page's margin, between its sections, beside the search; one on a
-  /// control keeps it, and the Delete key asks about it.
+  /// As in Finder, a click on the page's ground clears the selection: in the page's margin,
+  /// between its sections, beside the search; one on the Downloaded header keeps it, as a source
+  /// list's group row does, one on a control too, and the Delete key asks about it.
   #[test]
   fn a_click_on_the_models_pages_ground_clears_the_selection() {
     let names = ["parakeet-v3", "parakeet-v2", "whisper-tiny"];
@@ -4452,7 +4462,6 @@ mod tests {
     // The header over the first row.
     let top = names.iter().map(|&n| h.rect(row_of(n)).unwrap().y).fold(f32::MAX, f32::min);
     let ground = [
-      ("the header", list.x + list.w / 2.0, (list.y + top) / 2.0),
       ("the margin", list.x - 10.0, row.y + row.h / 2.0),
       ("between the sections", list.x + list.w / 2.0, list.y + list.h + 4.0),
       ("the search's row", search.x - 10.0, search.y + search.h / 2.0),
@@ -4463,6 +4472,10 @@ mod tests {
       click_at(&mut h, x, y);
       assert!(h.app().model_sel.is_empty(), "a click on {what} clears");
     }
+
+    click_model(&mut h, m, Modifiers::empty());
+    click_at(&mut h, list.x + list.w / 2.0, (list.y + top) / 2.0);
+    assert_eq!(models_chosen(&h), [m], "a click on the header keeps it");
 
     click_model(&mut h, m, Modifiers::empty());
     click(&mut h, Id::of("model-search"));
@@ -4505,12 +4518,12 @@ mod tests {
     h.frame();
     assert_eq!(h.app().model_sel.len(), 3);
     // The menu says how many go.
-    h.native_menus();
+    h.set_native_menus(true);
     let r = h.rect(row_of("whisper-tiny")).unwrap();
     h.right_click(r.x + 60.0, r.y + r.h / 2.0);
     h.frame();
     let (_, menu) = h.context_menu(None).expect("the row's menu");
-    assert_eq!((menu.items[0].label(), menu.items[0].is_enabled()), ("Delete 2 Models…", true));
+    assert_eq!((menu.items()[0].label(), menu.items()[0].is_enabled()), ("Delete 2 Models…", true));
     h.frame();
     assert_eq!(h.app().model_sel.len(), 3, "a right-click inside the selection keeps it");
 
@@ -4571,8 +4584,8 @@ mod tests {
   }
 
   /// The model chosen, gone from disk, shows to download it again, without punctuation too and
-  /// whatever the search; the other ones without punctuation don't, but for a language with
-  /// nothing better.
+  /// whatever the search; the other ones without punctuation don't: Multilingual v2 does better in
+  /// every language of gigaam-multilingual.
   #[test]
   fn a_chosen_model_gone_shows_to_download_again() {
     let home = Home::new("window-gone", &["parakeet-v3"]);
@@ -4588,9 +4601,25 @@ mod tests {
     search(&mut h, "gigaam");
     assert!(h.rect(Id::of(("download", "gigaam-v3-ctc"))).is_some(), "to download again");
     assert!(shown(&h, "gigaam-v3") && !shown(&h, "gigaam-v3-rnnt"), "without punctuation");
-    assert!(shown(&h, "gigaam-multilingual"), "nothing better in Kazakh");
+    assert!(!shown(&h, "gigaam-multilingual"), "gigaam-multilingual-v2 better in Kazakh");
     search(&mut h, "whisper");
     assert!(shown(&h, "gigaam-v3-ctc") && shown(&h, "parakeet-v3"), "whatever the search");
+  }
+
+  /// wavo's speaker diarization model, downloaded by another app, is no model to dictate with:
+  /// not listed, whatever the search.
+  #[test]
+  fn the_diarization_model_is_not_listed() {
+    let home = Home::new("window-diarization", &["parakeet-v3", "nemotron-diarization"]);
+    let mut h = home.harness(&Fake::default(), Settings::default());
+    tab(&mut h, Page::Models);
+    for search in ["", "nemotron"] {
+      h.app_mut().model_search = search.to_owned();
+      h.frame();
+      assert!(h.rect(Id::of(("card", "nemotron-diarization"))).is_none(), "{search:?}");
+    }
+    let found: Vec<&str> = h.app().found.iter().map(|f| f.0.name).collect();
+    assert_eq!(found, ["parakeet-v3"]);
   }
 
   /// A WER's hover says what it counts: characters in a language written without spaces.
@@ -4692,16 +4721,16 @@ mod tests {
     let note = |h: &Harness<Prefs>| h.text(Id::of("no-usable-model")).map(str::to_owned);
     let badge = |h: &Harness<Prefs>| h.a11y().contains(r#""Recommended""#);
 
-    // Georgian: every model measured has too many errors.
-    lang(&mut h, "ka");
-    assert_eq!(note(&h).as_deref(), Some("No model recognizes Georgian well yet."));
-    assert!(!badge(&h) && best_for("ka").is_none(), "nothing recommended");
-    assert!(h.rect(Id::of(("poor-models", "ka"))).is_some());
+    // Bengali: every model measured has too many errors.
+    lang(&mut h, "bn");
+    assert_eq!(note(&h).as_deref(), Some("No model recognizes Bengali well yet."));
+    assert!(!badge(&h) && best_for("bn").is_none(), "nothing recommended");
+    assert!(h.rect(Id::of(("poor-models", "bn"))).is_some());
     assert!(!card(&h, "whisper-turbo") && !card(&h, "whisper-base"), "folded");
     assert!(card(&h, "whisper-tiny"), "downloaded, shown");
     assert!(!card(&h, "whisper-large-v3"), "not measured, folded too");
-    assert!(h.rect(Id::of(("other-models", "ka"))).is_some());
-    click(&mut h, Id::of(("poor-models", "ka")));
+    assert!(h.rect(Id::of(("other-models", "bn"))).is_some());
+    click(&mut h, Id::of(("poor-models", "bn")));
     assert!(card(&h, "whisper-turbo") && card(&h, "whisper-base"), "unfolded");
 
     // Greek: parakeet's two have too many errors, whisper-turbo is usable and recommended.
@@ -4720,7 +4749,7 @@ mod tests {
     h.app_mut().model_search.clear();
 
     // Russian and English: the same pick, no note.
-    for (code, name) in [("ru", "gigaam-v3-e2e-ctc"), ("en", "parakeet-v2")] {
+    for (code, name) in [("ru", "gigaam-v4"), ("en", "parakeet-v2")] {
       lang(&mut h, code);
       assert_eq!(best_for(code).map(|p| p.0), Some(name), "{code}");
       assert!(note(&h).is_none() && badge(&h), "{code}");
@@ -4747,7 +4776,8 @@ mod tests {
     assert_eq!(order("he")[..3], ["parakeet-he", "whisper-turbo-he", "whisper-turbo"]);
     let en = ["parakeet-v2", RECOMMENDED, "whisper-large-v3", "breeze-asr-25", "parakeet-uk"];
     assert_eq!(order("en")[..6], [&en[..], &["whisper-turbo"]].concat());
-    let ru = ["gigaam-v3-e2e-ctc", "whisper-large-v3", "gigaam-v3", "whisper-turbo", RECOMMENDED];
+    let ru =
+      ["gigaam-v4", "gigaam-multilingual-v2", "whisper-large-v3", "gigaam-v3", "whisper-turbo"];
     assert_eq!(order("ru")[..5], ru);
 
     // On a tie, the one made for the language alone first, wherever it is in wavo's table.
@@ -4759,12 +4789,13 @@ mod tests {
     assert_eq!(tie.map(|m| m.langs.len() == 1), [true, false]);
   }
 
-  /// The fast model with the fewest errors, the fastest of those near it; a slow one only when
-  /// far better, as whisper-turbo in Greek; never one with too many errors, none in Bengali.
+  /// The fast model with the fewest errors, the fastest of those near it, or a far faster one a
+  /// little further, as gigaam-v4 in Russian; a slow one only when far better, as whisper-turbo in
+  /// Greek; never one with too many errors, none in Bengali.
   #[test]
   fn the_recommended_model_is_fast_and_accurate() {
     let cases = [
-      ("ru", "gigaam-v3-e2e-ctc"),
+      ("ru", "gigaam-v4"),
       ("en", "parakeet-v2"),
       ("sv", "parakeet-ultra"),
       ("el", "whisper-turbo"),
@@ -4780,13 +4811,13 @@ mod tests {
     let pick = |lang: &str| best_for(lang).map(|p| p.0);
     assert_eq!(
       (pick(""), pick("ru"), pick("sq"), pick("xx")),
-      (Some(RECOMMENDED), Some("gigaam-v3-e2e-ctc"), Some("whisper-turbo"), None)
+      (Some(RECOMMENDED), Some("gigaam-v4"), Some("whisper-turbo"), None)
     );
     let sq = best_for("sq").unwrap().1;
     assert_eq!(sq, "No accuracy data for Albanian yet: the best general model");
     assert_eq!(recommended("sq"), None, "none measured");
-    // None in Georgian or Bengali, where every model measured has too many errors.
-    for lang in ["ka", "bn"] {
+    // None in Bengali or Tamil, where every model measured has too many errors.
+    for lang in ["bn", "ta"] {
       assert_eq!(pick(lang), None, "{lang}: none usable");
       assert!(none_usable(lang), "{lang}");
       assert!(hub::lookup("whisper-turbo").unwrap().wer(lang).is_some_and(|x| x > USABLE));
@@ -4800,7 +4831,8 @@ mod tests {
   }
 
   /// WER to a decimal under 10 (rounded first); bolts and the speed's words, whisper-turbo the
-  /// baseline; an unpunctuated model recommended only where nothing better is.
+  /// baseline; an unpunctuated model recommended only where nothing better is, now nowhere:
+  /// gigaam-multilingual-v2 does better in Kazakh, Kyrgyz and Uzbek.
   #[test]
   fn models_say_their_errors_and_speed() {
     let m = |name: &str| hub::lookup(name).unwrap();
@@ -4810,8 +4842,7 @@ mod tests {
     assert_eq!([9.94, 9.96, 31.6].map(figure), ["9.9", "10", "32"]);
     for (_, lang) in &languages() {
       let plain = recommended(lang).filter(|m| !m.punctuated).map(|m| m.name);
-      let only = ["kk", "ky", "uz"].contains(lang);
-      assert_eq!(plain, only.then_some("gigaam-multilingual"), "{lang}");
+      assert_eq!(plain, None, "{lang}");
     }
 
     assert_eq!([22.1, 9.96, 8.5, 0.9].map(times), ["22×", "10×", "8.5×", "0.9×"]);
@@ -4919,7 +4950,7 @@ mod tests {
     let (_, menu) = h.context_menu(answer.and_then(label)).expect("the row's menu");
     h.frame();
     // A row among several has its own Transcribe Again.
-    let several = menu.items.len() == 3;
+    let several = menu.items().len() == 3;
     let name = |label: &str| {
       let found = names.iter().find(|n| n.1 == label && !(several && n.0 == "retranscribe"));
       found.map_or("", |n| n.0).to_owned()
@@ -4928,7 +4959,7 @@ mod tests {
       nimbo::Item::Divider => (String::new(), true),
       i => (name(i.label()), i.is_enabled()),
     };
-    menu.items.iter().map(item).collect()
+    menu.items().iter().map(item).collect()
   }
 
   /// A right-click on a row selects it and opens its menu, which does what the row's buttons and
@@ -4941,7 +4972,7 @@ mod tests {
       home.dictations(&[("Let's move the design review.", 3), ("Send the invoice to Anna.", 2)]);
     let fake = Fake::default();
     let mut h = home.harness(&fake, Settings::default());
-    h.native_menus();
+    h.set_native_menus(true);
     tab(&mut h, Page::History);
     let items = |want: &[(&str, bool)]| -> Vec<(String, bool)> {
       want.iter().map(|&(id, on)| (id.into(), on)).collect()
@@ -5022,7 +5053,7 @@ mod tests {
     let texts = [("Let's move the review.", 4), ("Send the invoice.", 3), ("Call Anna.", 2)];
     let ids = home.dictations(&[texts[0], texts[1], texts[2], ("Book a table.", 1)]);
     let mut h = home.harness(fake, Settings::default());
-    h.native_menus();
+    h.set_native_menus(true);
     tab(&mut h, Page::History);
     let sel = &mut h.app_mut().history.selected;
     for (i, &id) in ids[..3].iter().rev().enumerate() {
@@ -5129,7 +5160,7 @@ mod tests {
     let (file, other) = (file(ids[0]), file(ids[1]));
     let fake = Fake::default();
     let mut h = home.harness(&fake, Settings::default());
-    h.native_menus();
+    h.set_native_menus(true);
     tab(&mut h, Page::History);
 
     let got = menu(&mut h, ids[0], Some("copy-path"));
@@ -5154,7 +5185,7 @@ mod tests {
   fn a_rows_menu_stops_as_it_says() {
     let e = Entry { id: 7, audio_path: Some("a.wav".into()), ..Entry::default() };
     let st = RowState { playing: true, ..RowState::default() };
-    assert_eq!(row_menu(&e, &st, true).items[1].action(), Some(&RowItem::Stop));
+    assert_eq!(row_menu(&e, &st, true).items()[1].action(), Some(&RowItem::Stop));
     assert!(matches!(row_act(RowItem::Stop, &e), Act::Stop));
     assert!(matches!(row_act(RowItem::Play, &e), Act::Play(7)));
   }
@@ -5256,7 +5287,7 @@ mod tests {
     let mut h = home.harness(&fake, Settings::without_paste());
     let lines: Vec<_> = h.a11y().lines().map(|l| l.trim().to_owned()).collect();
     let at = lines.iter().position(|l| *l == format!(r#"static text "{NO_ADMIN}""#)).unwrap();
-    assert_eq!(lines[at - 1], r#"tab "About""#, "first on the page, no title: {lines:?}");
+    assert_eq!(lines[at - 1], "scroll area", "first on the page, no title: {lines:?}");
     assert!(h.rect(Id::of("open-accessibility")).is_none(), "no button");
     assert_eq!(switches(&h), ["off disabled", "on"]);
     click(&mut h, Id::of("paste"));
@@ -5373,7 +5404,7 @@ mod tests {
   /// Each way wavo's models say their languages is in [MODEL_LANGUAGES], to translate.
   #[test]
   fn every_models_languages_are_translated() {
-    for m in hub::MODELS {
+    for m in engine::models() {
       assert!(
         MODEL_LANGUAGES.iter().any(|l| l.key() == m.languages),
         "{}: {}",
@@ -5426,7 +5457,7 @@ mod tests {
     let mut h = home.harness(&fake, Settings::default());
     h.set_locale(Locale::Tag("pseudo"), crate::LOCALES);
     h.frame();
-    for page in pages().map(|p| p.value) {
+    for page in pages().map(|p| p.value()) {
       tab(&mut h, page);
       sweep(&mut h, &page_name(page));
     }
